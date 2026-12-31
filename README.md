@@ -70,11 +70,10 @@ cannot be deleted from a script.
 
 ## How it works
 
-```text
-keyboard ──► HID ──► session event tap (this program) ──► frontmost app
-                          │
-                          └─ flagsChanged, left ⌃ / ⌥ / ⌘ newly down
-                                 └─ TISSelectInputSource(ABC)   (~0.3 ms)
+```mermaid
+flowchart LR
+    K["Keyboard"] --> H["HID"] --> T["Session event tap<br>ABC Switch"] --> A["Frontmost app"]
+    T -. "flagsChanged, left ⌃ / ⌥ / ⌘ newly down" .-> S["TISSelectInputSource(ABC)<br>~0.3 ms"]
 ```
 
 1. **Event tap.** `CGEvent.tapCreate` installs a listen-only tap on
