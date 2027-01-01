@@ -4,8 +4,9 @@ Switch to ABC on ctrl / option / command being pressed.
 
 A tiny macOS daemon (single Swift file) that switches the keyboard input source
 to **ABC** the moment the **left Control**, **left Option** or **left Command**
-key goes down. The switch happens on key-down, not on key-up, and costs about
-0.3–0.5 ms.
+key goes down, and switches back to the previous input source once the last of
+those keys is released. The switch happens on key-down, not on key-up, and
+costs about 0.3–0.5 ms.
 
 ## Requirements
 
@@ -53,11 +54,14 @@ tail -5 ~/Library/Logs/abc-switch.log
 2026-12-31 06:32:52 +0000 switch #1 status=0 387328us now=com.apple.keylayout.ABC
 2026-12-31 06:32:53 +0000 switch #2 status=0    468us now=com.apple.keylayout.ABC
 2026-12-31 06:32:53 +0000 switch #3 status=0    300us now=com.apple.keylayout.ABC
+2026-12-31 06:32:53 +0000 restore #1 status=0   310us now=com.apple.inputmethod.SCIM.ITABC
 ```
 
-`status=0` means `TISSelectInputSource` succeeded. The first call after launch
-takes about 400 ms (lazy initialization of the text input system); every later
-call takes 300–470 µs.
+`status=0` means `TISSelectInputSource` succeeded. `switch` lines are the
+key-down switches to ABC; `restore` lines are the key-up switches back (only
+written when the input source before the press was not ABC). The first call
+after launch takes about 400–700 ms (lazy initialization of the text input
+system); every later call takes 300–800 µs.
 
 ## Uninstall
 
@@ -74,6 +78,7 @@ cannot be deleted from a script.
 flowchart LR
     K["Keyboard"] --> H["HID"] --> T["Session event tap<br>ABC Switch"] --> A["Frontmost app"]
     T -. "flagsChanged, left ⌃ / ⌥ / ⌘ newly down" .-> S["TISSelectInputSource(ABC)<br>~0.3 ms"]
+    T -. "flagsChanged, last of them released" .-> R["TISSelectInputSource(saved)<br>only if it was not ABC"]
 ```
 
 1. **Event tap.** `CGEvent.tapCreate` installs a listen-only tap on
@@ -83,22 +88,30 @@ flowchart LR
 
 2. **Left vs. right.** The low 16 bits of `CGEventFlags` are the
    device-dependent modifier bits from `IOLLEvent.h`. Left Control, Command
-   and Option are `0x01`, `0x08` and `0x20`. The program keeps the previous
-   bits and triggers on bits that are newly set (`pressed = now & ~previous`),
-   so it fires exactly once per key-down.
+   and Option are `0x01`, `0x08` and `0x20`. The program keeps the set of
+   trigger keys currently held and triggers on keys that are newly set
+   (`pressed = now & ~previous`), so it fires exactly once per key-down.
 
-3. **Switch.** The callback calls `TISSelectInputSource` synchronously with the
+3. **Switch.** When the first trigger key of a chord goes down and the current
+   input source is not ABC, the current source is remembered in `saved`. The
+   callback then calls `TISSelectInputSource` synchronously with the
    `TISInputSource` whose `kTISPropertyInputSourceID` is
    `com.apple.keylayout.ABC`. The source is resolved once at launch. Nothing is
    forked or exec'd on the hot path.
 
-4. **Keep-alive.** A 2-second timer re-enables the tap if the system disabled
-   it (timeout, or missing Input Monitoring permission) and retries tap
-   creation if it failed at launch.
+4. **Restore.** When the last held trigger key comes up and `saved` is set, it
+   is selected again. If ABC was already current before the press, nothing is
+   restored. Holding several trigger keys at once counts as one press: only the
+   first key-down switches and only the final key-up restores.
 
-The switch is unconditional: every key-down of one of the three modifiers
-selects ABC, even if ABC is already current. That keeps the hot path to a
-single call and avoids reading the current source.
+5. **Keep-alive.** A 2-second timer re-enables the tap if the system disabled
+   it (timeout, or missing Input Monitoring permission) and retries tap
+   creation if it failed at launch. Because a disabled tap may have missed a
+   key-up, `saved` is restored at that point.
+
+The switch on key-down is unconditional: every press of one of the three
+modifiers selects ABC, even if ABC is already current. That keeps the hot path
+small; the restore only reads the current source once per press.
 
 ## Why not the alternatives
 
@@ -131,7 +144,8 @@ single call and avoids reading the current source.
   **every rebuild requires re-granting Input Monitoring** and a `kickstart -k`.
 - **Other input-source tools.** Anything else that switches input sources
   (`im-select`, Input Source Pro, a shortcut) is not blocked; the next press
-  of a left modifier switches back to ABC.
+  of a left modifier switches to ABC, and its release goes back to whatever
+  was current right before that press.
 - **Left only.** Right Control, Option and Command are deliberately ignored.
 
 ## Files

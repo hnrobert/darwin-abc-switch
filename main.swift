@@ -13,15 +13,28 @@ let logSizeLimit = 5_000_000
 
 final class State {
     var port: CFMachPort?
-    var lastDD: UInt64 = 0
+    var heldTrigger: UInt64 = 0
+    var saved: TISInputSource?
     var abc: TISInputSource?
     var logHandle: FileHandle?
-    var count = 0
+    var switchCount = 0
+    var restoreCount = 0
     var tapDisabled = false
 
     func log(_ message: String) {
         guard let data = "\(Date()) \(message)\n".data(using: .utf8) else { return }
         logHandle?.write(data)
+    }
+
+    // Called when the tap may have missed key-up events: put the input source back now.
+    func releaseAll() {
+        heldTrigger = 0
+        if let saved {
+            self.saved = nil
+            let status = TISSelectInputSource(saved)
+            restoreCount += 1
+            log("restore #\(restoreCount) after missed events status=\(status) now=\(currentID())")
+        }
     }
 }
 
@@ -52,18 +65,34 @@ let callback: CGEventTapCallBack = { _, type, event, userInfo in
             CGEvent.tapEnable(tap: port, enable: true)
         }
         state.tapDisabled = true
+        state.releaseAll()
         state.log("tap disabled (\(type.rawValue)), re-enabled")
     case .flagsChanged:
-        let dd = event.flags.rawValue & 0xFFFF
-        let pressed = dd & ~state.lastDD
-        state.lastDD = dd
-        if pressed & triggerMask != 0, let abc = state.abc {
+        let now = event.flags.rawValue & 0xFFFF & triggerMask
+        let pressed = now & ~state.heldTrigger
+        state.heldTrigger = now
+        if pressed != 0, let abc = state.abc {
+            // First trigger key of a chord: remember where to go back to on key-up.
+            if state.saved == nil,
+               let cur = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+               stringProp(cur, kTISPropertyInputSourceID) != abcInputSourceID {
+                state.saved = cur
+            }
             // Switch synchronously inside the tap, before the frontmost app sees the key.
             let t0 = DispatchTime.now().uptimeNanoseconds
             let status = TISSelectInputSource(abc)
             let us = (DispatchTime.now().uptimeNanoseconds - t0) / 1000
-            state.count += 1
-            state.log("switch #\(state.count) status=\(status) \(us)us now=\(currentID())")
+            state.switchCount += 1
+            state.log("switch #\(state.switchCount) status=\(status) \(us)us now=\(currentID())")
+        }
+        // Last trigger key released: restore the input source from before the first press.
+        if now == 0, let saved = state.saved {
+            state.saved = nil
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let status = TISSelectInputSource(saved)
+            let us = (DispatchTime.now().uptimeNanoseconds - t0) / 1000
+            state.restoreCount += 1
+            state.log("restore #\(state.restoreCount) status=\(status) \(us)us now=\(currentID())")
         }
     default:
         break
@@ -123,6 +152,7 @@ Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
             state.tapDisabled = false
         } else {
             CGEvent.tapEnable(tap: port, enable: true)
+            state.releaseAll()
             if !state.tapDisabled {
                 state.tapDisabled = true
                 state.log("tap was disabled, re-enabled (no Input Monitoring permission yet?)")
